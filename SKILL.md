@@ -220,6 +220,29 @@ blinks the bar). The running shell caches the panel it loaded first, and saving
 the clone does not replace it. `network-info.py status` checks the clone
 against Omarchy's panel; `network-info.py remove` puts Omarchy's own panel back.
 
+#### The Captive portal button
+
+The clone also moves the panel's "Captive portal" button off Omarchy. It
+opened `http://ping.omacom.io/nm-check.txt`. On a network with a sign-in page
+the portal catches any plain HTTP request and shows its page, so the address
+only has to answer over HTTP. Install sets Cloudflare's
+`http://cp.cloudflare.com/`, the address the `connectivity-check` item gives
+NetworkManager, unless the user saved their own:
+
+```bash
+scripts/network-info.py portal                          # the address it opens now
+scripts/network-info.py portal set http://example.com/  # the user's own
+scripts/network-info.py portal reset                    # back to Cloudflare
+```
+
+Ask the user for the address; never guess one. `set` accepts only plain
+`http://` addresses (a portal can't answer `https` with its sign-in page
+without a certificate error), checks the address answers and changes nothing
+if it doesn't (`--no-check` skips that). The choice is kept in
+`~/.config/omarchy-debloat/captive-portal`, so every later install keeps it.
+Restart the shell afterwards. `network-info.py remove` puts Omarchy's address
+back with Omarchy's panel.
+
 ## Network lookups the script doesn't change
 
 Tell the user about these, but change them only if they ask:
@@ -255,7 +278,8 @@ Tell the user about these, but change them only if they ask:
   router and `1.1.1.1` (Cloudflare), not Omarchy. Its speed test goes to
   `speed.omarchy.org` when clicked, unless `speedtest-cloudflare` moved it. The
   panel's "Captive portal" button opens `http://ping.omacom.io/nm-check.txt`
-  when clicked; that address is built into the panel, so it stays. Weather goes to `wttr.in` and `api.open-meteo.com`, and to
+  when clicked, unless the patched panel moved it (see "The Captive portal
+  button" above). Weather goes to `wttr.in` and `api.open-meteo.com`, and to
   `geo.omarchy.org` only while no location is set (the `weather-location`
   check). The update widget runs `checkupdates` every 6 hours against the
   same servers `omarchy update` uses.
@@ -283,6 +307,8 @@ Tell the user about these, but change them only if they ask:
   Cloudflare; `sudo rm /etc/systemd/timesyncd.conf.d/zz-omarchy-debloat.conf && sudo systemctl restart systemd-timesyncd`
   goes back to Omarchy's.
 - Network panel info button: `scripts/network-info.py remove`, then `omarchy restart shell`.
+- Captive portal button: `scripts/network-info.py portal reset` goes from your
+  own address back to Cloudflare; `network-info.py remove` goes back to Omarchy's.
 - Network audit: `rm ~/.local/bin/omarchy-debloat-netaudit`.
 - Settings moved by `clean --purge-config`: move them back from the backup folder.
 

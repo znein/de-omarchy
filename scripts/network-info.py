@@ -7,6 +7,11 @@
                             changes the panel; omarchy-debloat-netaudit says when.
   network-info.py status    whether the clone is built on Omarchy's current panel
   network-info.py remove    remove the clone; Omarchy's own panel comes back
+  network-info.py portal    the address the Captive portal button opens
+  network-info.py portal set <url> [--no-check]
+                            open your own plain-HTTP address instead of Cloudflare's
+  network-info.py portal reset
+                            back to Cloudflare's http://cp.cloudflare.com/
 
 The button sits left of the Wi-Fi QR code button. It opens a list read from
 omarchy-debloat-netaudit (install that with debloat.py's network-audit item),
@@ -15,16 +20,27 @@ and turns the urgent color when something goes to Omarchy on its own.
 Omarchy's panel is copied fresh on every install, so the clone never drifts
 from upstream by more than this patch. When Omarchy changes the lines the patch
 hooks onto, install stops with nothing changed.
+
+The clone also points the panel's Captive portal button away from Omarchy's
+http://ping.omacom.io/nm-check.txt. On a network with a sign-in page, the
+portal catches any plain HTTP request and shows that page instead, so any
+address that answers over HTTP works. The default is Cloudflare's
+http://cp.cloudflare.com/, the address the connectivity-check item gives
+NetworkManager. `portal set` saves your own in
+~/.config/omarchy-debloat/captive-portal, and every install uses it.
 """
 
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "network-info"
@@ -37,6 +53,12 @@ CLONE = CONFIG_HOME / "omarchy/plugins" / CLONE_ID
 STAMP = CLONE / ".debloat-source"
 STATE_DIR = Path.home() / ".local/state/omarchy-debloat"
 SOURCE_FILES = ["Panel.qml", "Model.js"]
+PORTAL_FILE = CONFIG_HOME / "omarchy-debloat/captive-portal"
+PORTAL_DEFAULT = "http://cp.cloudflare.com/"
+# Plain HTTP only: a portal can't answer an https request with its sign-in
+# page without a certificate error. No quotes or backslashes: it goes into a JS string.
+PORTAL_URL = re.compile(r"http://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/%?=&+-]*)?")
+PORTAL_LINE = re.compile(r'^(var captivePortalUrl = )"[^"\n]*"$', re.MULTILINE)
 
 PROPERTIES = """
   // omarchy-debloat: the info button beside the QR code and the list it opens.
@@ -111,10 +133,34 @@ def patch(panel):
     return panel[:end] + SECTION + panel[end:]
 
 
+def portal_url():
+    """The address the button should open: the user's own, else Cloudflare's."""
+    try:
+        saved = PORTAL_FILE.read_text().strip()
+    except FileNotFoundError:
+        return PORTAL_DEFAULT
+    if not PORTAL_URL.fullmatch(saved):
+        sys.exit(f"{PORTAL_FILE} holds {saved!r}, which is not a plain http:// address. "
+                 "Fix it with: network-info.py portal set <url>, or portal reset.")
+    return saved
+
+
+def patch_model(model, url):
+    """Omarchy's Model.js with the Captive portal button opening url."""
+    model, count = PORTAL_LINE.subn(lambda m: f'{m.group(1)}"{url}"', model)
+    if count != 1:
+        sys.exit(f"Omarchy changed the network panel (the captive-portal address: found {count} "
+                 "times, expected 1). Nothing was changed; the patch in scripts/network-info.py "
+                 "needs updating.")
+    return model
+
+
 def cmd_install(_args):
     if not (ASSETS / "DebloatAudit.qml").exists():
         sys.exit(f"Missing {ASSETS}/DebloatAudit.qml; run this from the omarchy-debloat checkout.")
-    patched = patch((SOURCE / "Panel.qml").read_text())  # fails before anything changes
+    # Both fail before anything changes.
+    patched = patch((SOURCE / "Panel.qml").read_text())
+    model = patch_model((SOURCE / "Model.js").read_text(), portal_url())
 
     if CLONE.exists():
         stamp = datetime.now().astimezone().strftime("%Y%m%dT%H%M%S%z")
@@ -127,7 +173,7 @@ def cmd_install(_args):
         if result.returncode != 0 or not CLONE.exists():
             sys.exit("omarchy plugin clone omarchy.network failed; nothing else was changed.")
 
-    shutil.copy2(SOURCE / "Model.js", CLONE / "Model.js")
+    (CLONE / "Model.js").write_text(model)
     (CLONE / "DebloatAudit.qml").write_text((ASSETS / "DebloatAudit.qml").read_text())
     (CLONE / "i18n").mkdir(exist_ok=True)
     for catalog in (ASSETS / "i18n").glob("*.json"):
@@ -136,6 +182,7 @@ def cmd_install(_args):
     (CLONE / "Panel.qml").write_text(patched)
     STAMP.write_text(source_hash() + "\n")
     print(f"Added the info button to {CLONE_ID} (left of the QR code in the network panel).")
+    print(f"The Captive portal button opens {portal_url()}.")
     if not shutil.which("omarchy-debloat-netaudit") and \
             not (Path.home() / ".local/bin/omarchy-debloat-netaudit").exists():
         print("Install the audit it shows: scripts/debloat.py apply --only network-audit --yes")
@@ -152,6 +199,57 @@ def cmd_status(_args):
     return 1
 
 
+def answers(url):
+    """Whether url answers over HTTP at all (any status)."""
+    try:
+        with urlopen(Request(url, headers={"User-Agent": "omarchy-debloat"}), timeout=5):
+            return True
+    except HTTPError:
+        return True  # it answered, just not with 2xx
+    except (URLError, OSError, ValueError):
+        return False
+
+
+def apply_portal(url):
+    """Put url into the installed clone, if there is one."""
+    model_path = CLONE / "Model.js"
+    if not STAMP.exists() or not model_path.exists():
+        print("The network panel patch isn't installed yet; network-info.py install will use it.")
+        return
+    model_path.write_text(patch_model(model_path.read_text(), url))
+    print(f"The Captive portal button now opens {url}.")
+    print("Restart the shell to load it: omarchy restart shell (the bar blinks briefly).")
+
+
+def cmd_portal(args):
+    if args.action is None:
+        source = "your own" if PORTAL_FILE.exists() else "Cloudflare, the default"
+        print(f"{portal_url()}  ({source})")
+        if not STAMP.exists():
+            print("Not in use yet: the network panel patch isn't installed (network-info.py install).")
+        return 0
+    if args.action == "reset":
+        if args.url:
+            sys.exit("portal reset takes no address.")
+        PORTAL_FILE.unlink(missing_ok=True)
+        apply_portal(PORTAL_DEFAULT)
+        return 0
+    if not args.url:
+        sys.exit("Usage: network-info.py portal set <url> [--no-check]")
+    url = args.url.strip()
+    if not PORTAL_URL.fullmatch(url):
+        sys.exit(f"{url!r} isn't a plain http:// address (no https: a portal can't show its "
+                 "sign-in page in answer to one). Example: http://example.com/")
+    if not args.no_check and not answers(url):
+        sys.exit(f"{url} didn't answer over HTTP within 5 seconds, so nothing was changed. "
+                 "Use --no-check for an address that isn't reachable yet.")
+    PORTAL_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PORTAL_FILE.write_text(url + "\n")
+    print(f"Saved {url} in {PORTAL_FILE}.")
+    apply_portal(url)
+    return 0
+
+
 def cmd_remove(_args):
     if not CLONE.exists():
         print("Nothing to remove.")
@@ -164,6 +262,12 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     for name, func in (("install", cmd_install), ("status", cmd_status), ("remove", cmd_remove)):
         sub.add_parser(name).set_defaults(func=func)
+    portal = sub.add_parser("portal", help="show or change the Captive portal button's address")
+    portal.add_argument("action", nargs="?", choices=("set", "reset"))
+    portal.add_argument("url", nargs="?")
+    portal.add_argument("--no-check", action="store_true",
+                        help="save an address even if it doesn't answer yet")
+    portal.set_defaults(func=cmd_portal)
     args = parser.parse_args()
     sys.exit(args.func(args) or 0)
 
