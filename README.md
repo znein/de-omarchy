@@ -24,7 +24,10 @@ To check what Omarchy contacts, especially after an update, run
 `omarchy-debloat-netaudit` or click the info button that
 `scripts/network-info.py install` adds to the network panel, left of the Wi-Fi
 QR code. Both flag anything that goes to Omarchy on its own and any Omarchy
-server an update adds.
+server an update adds. The patched panel's Captive portal button opens
+Cloudflare's `http://cp.cloudflare.com/` instead of `ping.omacom.io`; set your
+own with `scripts/network-info.py portal set <url>`. The sign-in window floats
+and closes itself with any Chromium-based default browser, not only Chrome.
 
 - [`REMOVAL-LIST.md`](REMOVAL-LIST.md): everything it can remove, in four tiers (lite, standard, max, ultra), with the risks.
 - [`SKILL.md`](SKILL.md): the instructions Claude follows.

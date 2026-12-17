@@ -97,9 +97,15 @@ fi
 probe=$(sed -n 's/^internet_probe=//p' "$(command -v omarchy-network-status 2>/dev/null || echo /dev/null)" | head -1)
 row "$(judge "${probe:-?}" omarchy)" "Internet ping" "${probe:-?}" "While the network panel is open"
 
-# Captive-portal button: the address built into the panel.
+# Captive-portal button: the address in the patched panel, else Omarchy's own.
 portal=$(grep -hoE 'captivePortalUrl = "[^"]+"' "$PATCHED_PANEL/Model.js" "$OMARCHY_PATH/shell/plugins/panels/network/Model.js" 2>/dev/null | head -1 | cut -d'"' -f2)
-row "$(judge "${portal:-?}" ondemand)" "Captive-portal button" "$(host_of "${portal:-?}")" "Only when you click it"
+portal_status=$(judge "${portal:-?}" ondemand)
+if [[ $portal_status == ok ]]; then
+  portal_detail="Only when you click it; change with network-info.py portal set <url>"
+else
+  portal_detail="Only when you click it; network-info.py install moves it to Cloudflare"
+fi
+row "$portal_status" "Captive-portal button" "$(host_of "${portal:-?}")" "$portal_detail"
 
 # Weather: geo.omarchy.org only while no location is set.
 if ! on_bar omarchy.weather; then
