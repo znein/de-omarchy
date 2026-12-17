@@ -28,6 +28,13 @@ address that answers over HTTP works. The default is Cloudflare's
 http://cp.cloudflare.com/, the address the connectivity-check item gives
 NetworkManager. `portal set` saves your own in
 ~/.config/omarchy-debloat/captive-portal, and every install uses it.
+
+Omarchy's sign-in window rule and the script that closes the window once you
+are online both expect Chrome (a window class starting chrome-). So the button
+runs omarchy-debloat-captive-portal, which runs Omarchy's script and then
+closes the window whatever Chromium-based browser opened it, and
+~/.config/hypr/omarchy-debloat.lua floats and centers it the way Omarchy's
+rule does, for any browser. hyprland.lua loads that file with one guarded line.
 """
 
 import argparse
@@ -57,8 +64,20 @@ PORTAL_FILE = CONFIG_HOME / "omarchy-debloat/captive-portal"
 PORTAL_DEFAULT = "http://cp.cloudflare.com/"
 # Plain HTTP only: a portal can't answer an https request with its sign-in
 # page without a certificate error. No quotes or backslashes: it goes into a JS string.
-PORTAL_URL = re.compile(r"http://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/%?=&+-]*)?")
+# No port either: the browser names the window after the host, which the
+# window rule and the close match on.
+PORTAL_URL = re.compile(r"http://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/%?=&+-]*)?")
 PORTAL_LINE = re.compile(r'^(var captivePortalUrl = )"[^"\n]*"$', re.MULTILINE)
+
+WRAPPER = Path.home() / ".local/bin/omarchy-debloat-captive-portal"
+HYPR_DIR = CONFIG_HOME / "hypr"
+HYPR_RULES = HYPR_DIR / "omarchy-debloat.lua"
+HYPR_MAIN = HYPR_DIR / "hyprland.lua"
+HYPR_LOAD = ('-- omarchy-debloat: the captive-portal sign-in window rule (network-info.py).\n'
+             'pcall(require, "hypr.omarchy-debloat")\n')
+PORTAL_EXEC_ANCHOR = 'Quickshell.execDetached(["omarchy-network-captive-portal", Model.captivePortalUrl])'
+PORTAL_EXEC = ('Quickshell.execDetached([Quickshell.env("HOME") + "/.local/bin/omarchy-debloat-captive-portal", '
+               'Model.captivePortalUrl])')
 
 PROPERTIES = """
   // omarchy-debloat: the info button beside the QR code and the list it opens.
@@ -130,7 +149,10 @@ def patch(panel):
     if end == -1:
         sys.exit("Omarchy changed the network panel (the hero row's end). Nothing was changed.")
     end += len("\n      }\n")
-    return panel[:end] + SECTION + panel[end:]
+    panel = panel[:end] + SECTION + panel[end:]
+
+    at = once(panel, PORTAL_EXEC_ANCHOR, "the Captive portal button's command")
+    return panel[:at] + PORTAL_EXEC + panel[at + len(PORTAL_EXEC_ANCHOR):]
 
 
 def portal_url():
@@ -143,6 +165,59 @@ def portal_url():
         sys.exit(f"{PORTAL_FILE} holds {saved!r}, which is not a plain http:// address. "
                  "Fix it with: network-info.py portal set <url>, or portal reset.")
     return saved
+
+
+def window_rule(url):
+    """Lua for ~/.config/hypr/omarchy-debloat.lua: Omarchy's sign-in window rule, for any browser."""
+    host = url.split("://", 1)[1].split("/", 1)[0]
+    pattern = "^.+-" + host.replace(".", "[.]") + "__.*$"
+    return f"""-- Written by omarchy-debloat (scripts/network-info.py); rewritten on every
+-- install and portal set/reset, so change the address with those, not here.
+-- The Captive portal button's sign-in window: small, floating and centered,
+-- as Omarchy's captive-portal rule does for Chrome, but for whatever
+-- Chromium-based browser opens it ({url}).
+local captive_portal = "{pattern}"
+o.window(captive_portal, {{ tag = "-chromium-based-browser" }})
+o.window(captive_portal, {{ float = true, center = true, size = {{ 900, 760 }} }})
+"""
+
+
+def reload_hyprland():
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and shutil.which("hyprctl"):
+        subprocess.run(["hyprctl", "reload"], capture_output=True)
+
+
+def install_window_rule(url):
+    """Write the rule and make hyprland.lua load it. Returns False if there is no hyprland.lua."""
+    if not HYPR_MAIN.exists():
+        print(f"No {HYPR_MAIN}, so the sign-in window won't float; the button still works.")
+        return False
+    HYPR_RULES.write_text(window_rule(url))
+    main = HYPR_MAIN.read_text()
+    if HYPR_LOAD not in main:
+        stamp = datetime.now().astimezone().strftime("%Y%m%dT%H%M%S%z")
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(HYPR_MAIN, STATE_DIR / f"hyprland.lua.{stamp}")
+        HYPR_MAIN.write_text(main + ("" if main.endswith("\n") else "\n") + "\n" + HYPR_LOAD)
+        print(f"{HYPR_MAIN} now loads {HYPR_RULES.name} (backup in {STATE_DIR}).")
+    reload_hyprland()
+    return True
+
+
+def remove_window_rule():
+    if HYPR_MAIN.exists():
+        main = HYPR_MAIN.read_text()
+        if HYPR_LOAD in main:
+            HYPR_MAIN.write_text(main.replace("\n" + HYPR_LOAD, "").replace(HYPR_LOAD, ""))
+    HYPR_RULES.unlink(missing_ok=True)
+    WRAPPER.unlink(missing_ok=True)
+    reload_hyprland()
+
+
+def install_wrapper():
+    WRAPPER.parent.mkdir(parents=True, exist_ok=True)
+    WRAPPER.write_text((ROOT / "captive-portal.sh").read_text())
+    WRAPPER.chmod(0o755)
 
 
 def patch_model(model, url):
@@ -165,6 +240,10 @@ def cmd_install(_args):
     if CLONE.exists():
         stamp = datetime.now().astimezone().strftime("%Y%m%dT%H%M%S%z")
         backup = STATE_DIR / f"network-panel-{stamp}"
+        n = 1
+        while backup.exists():  # two installs within one second
+            n += 1
+            backup = STATE_DIR / f"network-panel-{stamp}-{n}"
         backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(CLONE, backup)
         print(f"Backed up the current clone to {backup}")
@@ -174,6 +253,8 @@ def cmd_install(_args):
             sys.exit("omarchy plugin clone omarchy.network failed; nothing else was changed.")
 
     (CLONE / "Model.js").write_text(model)
+    install_wrapper()
+    install_window_rule(portal_url())
     (CLONE / "DebloatAudit.qml").write_text((ASSETS / "DebloatAudit.qml").read_text())
     (CLONE / "i18n").mkdir(exist_ok=True)
     for catalog in (ASSETS / "i18n").glob("*.json"):
@@ -217,6 +298,7 @@ def apply_portal(url):
         print("The network panel patch isn't installed yet; network-info.py install will use it.")
         return
     model_path.write_text(patch_model(model_path.read_text(), url))
+    install_window_rule(url)
     print(f"The Captive portal button now opens {url}.")
     print("Restart the shell to load it: omarchy restart shell (the bar blinks briefly).")
 
@@ -238,8 +320,8 @@ def cmd_portal(args):
         sys.exit("Usage: network-info.py portal set <url> [--no-check]")
     url = args.url.strip()
     if not PORTAL_URL.fullmatch(url):
-        sys.exit(f"{url!r} isn't a plain http:// address (no https: a portal can't show its "
-                 "sign-in page in answer to one). Example: http://example.com/")
+        sys.exit(f"{url!r} isn't a plain http:// address without a port (no https: a portal "
+                 "can't show its sign-in page in answer to one). Example: http://example.com/")
     if not args.no_check and not answers(url):
         sys.exit(f"{url} didn't answer over HTTP within 5 seconds, so nothing was changed. "
                  "Use --no-check for an address that isn't reachable yet.")
@@ -251,6 +333,7 @@ def cmd_portal(args):
 
 
 def cmd_remove(_args):
+    remove_window_rule()
     if not CLONE.exists():
         print("Nothing to remove.")
         return 0

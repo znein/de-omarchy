@@ -236,12 +236,29 @@ scripts/network-info.py portal reset                    # back to Cloudflare
 ```
 
 Ask the user for the address; never guess one. `set` accepts only plain
-`http://` addresses (a portal can't answer `https` with its sign-in page
-without a certificate error), checks the address answers and changes nothing
-if it doesn't (`--no-check` skips that). The choice is kept in
+`http://` addresses without a port (a portal can't answer `https` with its
+sign-in page without a certificate error), checks the address answers and
+changes nothing if it doesn't (`--no-check` skips that). The choice is kept in
 `~/.config/omarchy-debloat/captive-portal`, so every later install keeps it.
 Restart the shell afterwards. `network-info.py remove` puts Omarchy's address
 back with Omarchy's panel.
+
+The sign-in window works with any Chromium-based default browser (Brave,
+Chromium, Edge, Vivaldi, Helium), not only Chrome, so removing Chrome doesn't
+break it. Omarchy's own window rule and the close at the end of
+`omarchy-network-captive-portal` match only Chrome's window names
+(`chrome-<host>__…`); Brave's are `brave-<host>__…`. So install also:
+
+- installs `scripts/captive-portal.sh` as
+  `~/.local/bin/omarchy-debloat-captive-portal`, which the button runs. It runs
+  Omarchy's script unchanged, then, once the connection is fully online, closes
+  the sign-in window whatever browser opened it
+- writes `~/.config/hypr/omarchy-debloat.lua`, a copy of Omarchy's
+  floating-window rule matching `^.+-<host>__` (any browser), and adds one line
+  to `~/.config/hypr/hyprland.lua` that loads it with `pcall`, so a missing
+  file can't break the config. `hyprland.lua` is backed up to
+  `~/.local/state/omarchy-debloat/` first. `portal set` and `reset` rewrite the
+  rule for the new host
 
 ## Network lookups the script doesn't change
 
@@ -308,7 +325,8 @@ Tell the user about these, but change them only if they ask:
   goes back to Omarchy's.
 - Network panel info button: `scripts/network-info.py remove`, then `omarchy restart shell`.
 - Captive portal button: `scripts/network-info.py portal reset` goes from your
-  own address back to Cloudflare; `network-info.py remove` goes back to Omarchy's.
+  own address back to Cloudflare; `network-info.py remove` goes back to Omarchy's,
+  and also deletes the wrapper, the window rule and its line in `hyprland.lua`.
 - Network audit: `rm ~/.local/bin/omarchy-debloat-netaudit`.
 - Settings moved by `clean --purge-config`: move them back from the backup folder.
 
