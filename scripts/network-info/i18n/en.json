@@ -1,0 +1,8 @@
+{
+  "info.tooltip": "Where network features go",
+  "audit.title": "Where network features go",
+  "audit.checking": "Checking…",
+  "audit.clear": "Nothing goes to Omarchy on its own.",
+  "audit.flagged": { "one": "%1 item needs a look: it goes to Omarchy on its own, or an update changed it.", "other": "%1 items need a look: they go to Omarchy on their own, or an update changed them." },
+  "audit.missing": "%1 is not installed. Install it with omarchy-debloat's network-audit item."
+}
